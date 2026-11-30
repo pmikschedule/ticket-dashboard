@@ -149,9 +149,10 @@ function pickBaseline(
 
   for (const e of input.earlier ?? []) {
     const before = applyTaskMap(e.state, map).state
-    if (diffWork(before, now).done.size === 0) continue
     // 담기는 기간은 그 스냅샷 **다음 날**이 속한 구간부터입니다 (월 18:00 스냅샷이면 화요일)
     const from = weekOf(addDays(e.day, 1)).from
+    // 앞당긴 기간 **안에서 끝난** 일만 셉니다 — 완료일이 그보다 앞선 일은 처리분이 아닙니다
+    if (diffWork(before, now, from).done.size === 0) continue
     return {
       before,
       day: e.day,

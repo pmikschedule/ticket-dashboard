@@ -440,3 +440,49 @@ describe('진행사항 줄바꿈 — 어느 뷰어에서든 같은 두 줄', () 
     expect(a.detail).toBe('미등록 시 본인인증\n불가…')
   })
 })
+
+describe('기준을 앞당길 때 — 완료일이 앞당긴 기간보다 앞선 일은 처리분이 아닙니다 (2026-11-30)', () => {
+  // 11/16 스냅샷은 desk 갱신이 10/12 에 멈춘 것이고, 11/20 에 desk 에서 10월 완료분을
+  // 뒤늦게 '완료' 로 바꿨습니다. 11/23 → 11/30 사이에는 끝난 일이 없습니다.
+  const p = [project('p')]
+  const s1116 = state([work({ id: 'old', project: 'p', title: '10월에 끝난 일' }), work({ id: 'new', project: 'p', title: '11월에 끝난 일' })], p)
+  const s1123 = state(
+    [
+      work({ id: 'old', project: 'p', title: '10월에 끝난 일', status: 'done', completedOn: '2026-10-17' }),
+      work({ id: 'new', project: 'p', title: '11월에 끝난 일', status: 'done', completedOn: '2026-11-19' }),
+    ],
+    p,
+  )
+  const run = (earlierState: DeskState) =>
+    buildWeeklyReport({
+      state: s1123,
+      day: '2026-11-30',
+      base: s1123,
+      baseDay: '2026-11-23',
+      earlier: [{ day: '2026-11-16', state: earlierState }],
+      reportedOn: '2026-11-30',
+      entries: [],
+      tickets: [],
+      weekId: '2026-11-30',
+      subtitle: 'SW',
+    }).model
+
+  it('앞당긴 기간(11/17~) 안에서 끝난 일만 완료로 싣습니다', () => {
+    const m = run(s1116)
+    const titles = m.pages.flat().flatMap((g) => g.rows).map((r) => r.title)
+    expect(m.widened?.from).toBe('2026-11-17')
+    expect(titles).toEqual(['11월에 끝난 일'])
+    expect(m.summary.done).toBe(1)
+  })
+
+  it('앞당긴 기간 안에서 끝난 일이 하나도 없으면 당기지 않습니다', () => {
+    const only = state([work({ id: 'old', project: 'p', title: '10월에 끝난 일' })], p)
+    const now = state([work({ id: 'old', project: 'p', title: '10월에 끝난 일', status: 'done', completedOn: '2026-10-17' })], p)
+    const m = buildWeeklyReport({
+      state: now, day: '2026-11-30', base: now, baseDay: '2026-11-23',
+      earlier: [{ day: '2026-11-16', state: only }], reportedOn: '2026-11-30',
+      entries: [], tickets: [], weekId: '2026-11-30', subtitle: 'SW',
+    }).model
+    expect(m.widened).toBeNull()
+  })
+})

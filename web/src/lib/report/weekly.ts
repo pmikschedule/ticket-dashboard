@@ -184,7 +184,7 @@ export function emptyDiff(): WorkDiff {
  * `before` 가 null 이면 **빈 diff** 를 돌려줍니다. 전부 신규로 잡는 것과 다릅니다 —
  * 모르는 것과 새로 생긴 것은 다른 사실입니다.
  */
-export function diffWork(before: DeskState | null, after: DeskState): WorkDiff {
+export function diffWork(before: DeskState | null, after: DeskState, doneFrom?: string): WorkDiff {
   const d = emptyDiff()
   if (!before) return d
 
@@ -196,7 +196,14 @@ export function diffWork(before: DeskState | null, after: DeskState): WorkDiff {
       d.added.add(w.id)
       continue
     }
-    if (p.status !== 'done' && w.status === 'done') d.done.add(w.id)
+    // `doneFrom` 은 **기준을 앞당긴 보고서**에서만 줍니다. 앞당긴 구간(`doneFrom` ~ 구간 끝)
+    // 처리분만 담아야 하는데, 완료일이 그보다 앞선 일(예: 10월 완료분을 11/20 에 desk 에서
+    // 뒤늦게 '완료' 로 바꾼 것)까지 전이만 보고 담으면 구간에 안 맞는 옛 일이 금주 완료로
+    // 실립니다. 완료일이 비어 있으면 모르는 것이므로 그대로 담습니다.
+    if (p.status !== 'done' && w.status === 'done') {
+      const on = w.completedOn ? w.completedOn.slice(0, 10) : ''
+      if (!doneFrom || !on || on >= doneFrom) d.done.add(w.id)
+    }
     if (p.status === 'todo' && w.status === 'ing') d.started.add(w.id)
     if (p.due && w.due && p.due !== w.due) d.dueChangedFrom.set(w.id, p.due)
     if (!p.due && w.due) d.dueFixed.add(w.id)
@@ -737,7 +744,7 @@ export function buildWeekly(
   const asOf = lateAsOf(opt.week, opt.snapshotDay ?? opt.reportedOn)
   // 진행 창·진척률은 **보고일** 기준입니다 (구간 마감이 이르면 구간 마감). 지연은 위 asOf
   const ref = lateAsOf(opt.week, opt.reportedOn)
-  const d = diffWork(before, state)
+  const d = diffWork(before, state, opt.widened?.from)
   const grouped = groupWork(state, d, opt.week, asOf, opt.baseline !== null, ref)
   // 진행사항은 칸 폭을 알아야 줄일 수 있습니다. 칸 폭을 모르면(테스트 등) 원문 그대로
   const cols = opt.table.cols
