@@ -319,24 +319,26 @@ describe('Projects 기간 기준 항목 집계', () => {
     expect(ids).toContain('todo-thu-fri')
   })
 
-  it('2) 주간 종료일 이후 시작(start > week.to) 및 주간 시작일 이전 마감(due < week.from, 로그 없음) 항목을 제외합니다', () => {
+  it('2) 주간 종료일 이후 시작(start > week.to)하는 미래 ing/todo 및 날짜 없는 todo 백로그를 제외합니다', () => {
     const s = state([
       work({ id: 'future-ing', status: 'ing', start: '2026-12-15', due: '2026-12-20' }),
       work({ id: 'future-todo', status: 'todo', start: '2026-12-16', due: '2026-12-22' }),
-      work({ id: 'past-due', status: 'ing', start: null, due: '2026-12-07' }),
+      work({ id: 'undated-todo', status: 'todo', start: null, due: null }),
       work({ id: 'in-week', status: 'ing', start: '2026-12-09', due: '2026-12-12' }),
     ])
     const rows = groupWork(s, emptyDiff(), W_DEC14, W_DEC14.to).flatMap((g) => g.rows)
     expect(rows.map((r) => r.id)).toEqual(['in-week'])
   })
 
-  it('3) 역전된 날짜(start > due)도 방어적으로 기간 겹침을 판정합니다', () => {
+  it('3) 역전된 날짜(start > due)도 방어적으로 착수일(min)을 판정합니다', () => {
     const s = state([
       work({ id: 'rev-in', status: 'todo', start: '2026-12-12', due: '2026-12-09' }),
-      work({ id: 'rev-out', status: 'todo', start: '2026-12-05', due: '2026-12-01' }),
+      work({ id: 'rev-past', status: 'todo', start: '2026-12-05', due: '2026-12-01' }),
+      work({ id: 'rev-future', status: 'todo', start: '2026-12-20', due: '2026-12-16' }),
     ])
     const rows = groupWork(s, emptyDiff(), W_DEC14, W_DEC14.to).flatMap((g) => g.rows)
-    expect(rows.map((r) => r.id)).toEqual(['rev-in'])
+    expect(rows.map((r) => r.id)).toEqual(['rev-in', 'rev-past'])
+    expect(rows.find((r) => r.id === 'rev-past')?.chip).toBe('late')
   })
 
   it('4) done 항목이 base 스냅샷에 이미 done이어도 completedOn이 주간 안에 있으면 포함되고, 과거 주간 생성 시 미래 완료일은 ing로 시점 투영됩니다', () => {
@@ -461,5 +463,67 @@ describe('Projects 기간 기준 항목 집계', () => {
     const rows = model.pages.flat().flatMap((g) => g.rows)
     expect(rows.map((r) => r.id)).toEqual(['merged-1'])
     expect(rows[0]!.detail).toContain('구성 1/2')
+  })
+
+  it('9) 주간 이전 착수/마감 미완료 항목(ing 및 일정 도래 todo)은 갱신이 멈춘 이후 주차에서도 지연(late)으로 포함됩니다', () => {
+    const s = state([
+      work({ id: 'stale-ing', status: 'ing', start: '2026-11-17', due: '2026-11-27' }),
+      work({ id: 'stale-todo', status: 'todo', start: null, due: '2026-12-04' }),
+    ])
+    const rows = groupWork(s, emptyDiff(), W_DEC14, W_DEC14.to).flatMap((g) => g.rows)
+    expect(rows.map((r) => [r.id, r.chip])).toEqual([
+      ['stale-ing', 'late'],
+      ['stale-todo', 'late'],
+    ])
+  })
+
+  it('10) 프로젝트 내 일부 태스크만 hidden: true여도 프로젝트 전체가 hiddenProjects로 오인되지 않습니다', () => {
+    const s = state(
+      [
+        work({ id: 'w-process-tracker', project: 'brs-hk', status: 'ing', start: '2026-12-01', due: '2026-12-10' }),
+        work({ id: 'w-done-earlier', project: 'brs-hk', status: 'done', completedOn: '2026-11-20', due: '2026-11-20' }),
+      ],
+      [
+        project({
+          key: 'brs-hk',
+          title: '글로벌 BRS — 홍콩',
+          owner: 'Jayce',
+          start: '2026-11-17',
+          due: '2026-12-20',
+          current: '홍콩 오픈 준비',
+        }),
+      ],
+    )
+    const { model } = buildWeeklyReport({
+      state: s,
+      day: '2026-12-14',
+      base: null,
+      baseDay: null,
+      entries: [{ key: 'hide-one', members: ['w-process-tracker'], hidden: true }],
+      tickets: [],
+      weekId: W_DEC14.id,
+      subtitle: 'SW',
+    })
+    const rows = model.pages.flat().flatMap((g) => g.rows)
+    expect(rows.map((r) => r.id)).toEqual(['project:brs-hk'])
+  })
+
+  it('11) 동일 주간 내 work.log 액티비티가 2건 이상이면 중복 없이 모두 합산 반영됩니다', () => {
+    const s = state([
+      work({
+        id: 'multi-log',
+        status: 'ing',
+        start: '2026-12-08',
+        due: '2026-12-18',
+        log: [
+          { at: '2026-12-01', body: '지난주 기록' },
+          { at: '2026-12-09', body: 'API 설계' },
+          { at: '2026-12-10', body: 'API 설계' },
+          { at: '2026-12-11', body: 'QA 진행' },
+        ],
+      }),
+    ])
+    const rows = groupWork(s, emptyDiff(), W_DEC14, W_DEC14.to).flatMap((g) => g.rows)
+    expect(rows[0]?.detail).toBe('API 설계 · QA 진행')
   })
 })

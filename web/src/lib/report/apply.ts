@@ -190,10 +190,15 @@ export function applyTaskMap(state: DeskState, map: TaskMapLike): MapResult {
   const emptied: string[] = []
 
   const built: ReportWork[] = []
+  const hiddenIds = new Set<string>()
+  const directHiddenProjects = new Set<string>()
   const hiddenProjects = new Set<string>()
   let hidden = 0
 
   for (const entry of map.entries) {
+    if (entry.hidden) {
+      for (const id of entry.members) hiddenIds.add(id)
+    }
     const members: DeskWork[] = []
     for (const id of entry.members) {
       const w = byId.get(id)
@@ -213,12 +218,27 @@ export function applyTaskMap(state: DeskState, map: TaskMapLike): MapResult {
     }
     if (entry.hidden) {
       hidden += 1
-      const proj = entry.project !== undefined ? entry.project : members[0]?.project ?? null
-      if (typeof proj === 'string' && proj) hiddenProjects.add(proj)
+      if (typeof entry.project === 'string' && entry.project) {
+        directHiddenProjects.add(entry.project)
+      }
       continue
     }
 
     built.push(members.length === 1 ? retag(entry, members[0]!) : mergeMembers(entry, members))
+  }
+
+  const workByProject = new Map<string, DeskWork[]>()
+  for (const w of state.work) {
+    if (!w.project) continue
+    const list = workByProject.get(w.project)
+    if (list) list.push(w)
+    else workByProject.set(w.project, [w])
+  }
+  for (const pKey of new Set([...workByProject.keys(), ...directHiddenProjects])) {
+    const works = workByProject.get(pKey) ?? []
+    if (works.length > 0 ? works.every((w) => hiddenIds.has(w.id)) : directHiddenProjects.has(pKey)) {
+      hiddenProjects.add(pKey)
+    }
   }
 
   const rest = state.work.filter((w) => !claimed.has(w.id))

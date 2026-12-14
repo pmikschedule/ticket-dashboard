@@ -319,12 +319,6 @@ function hasLogInWeek(w: DeskWork, week: Week): boolean {
   })
 }
 
-function overlapsRange(start: string, end: string, week: Week): boolean {
-  const lo = start <= end ? start : end
-  const hi = start <= end ? end : start
-  return lo <= week.to && hi >= week.from
-}
-
 function isSingleWorkInWeek(
   w: DeskWork,
   proj: DeskProject | undefined,
@@ -359,27 +353,21 @@ function isSingleWorkInWeek(
   const startDay = isoDay(w.start)
   const dueDay = isoDay(w.due)
 
-  if (startDay && dueDay) {
-    return overlapsRange(startDay, dueDay, week)
+  if (startDay !== null && dueDay !== null) {
+    const lo = startDay <= dueDay ? startDay : dueDay
+    return lo <= week.to
   }
-  if (startDay && !dueDay) {
-    if (startDay > week.to) return false
-    if (startDay >= week.from) return true
-    if (w.status === 'ing') {
-      const pDue = isoDay(proj?.due)
-      return !pDue || pDue >= week.from
-    }
-    return false
+  if (startDay !== null) {
+    return startDay <= week.to
   }
-  if (!startDay && dueDay) {
+  if (dueDay !== null) {
     const estStart = workdaysBefore(dueDay, 10, ctx.holidays)
-    return estStart <= week.to && dueDay >= week.from
+    return estStart <= week.to
   }
 
   if (w.status === 'ing') {
     const pStart = isoDay(proj?.start)
-    const pDue = isoDay(proj?.due)
-    return (!pStart || pStart <= week.to) && (!pDue || pDue >= week.from)
+    return !pStart || pStart <= week.to
   }
   return Boolean(allowUndatedAdded && d.added.has(w.id))
 }
@@ -431,18 +419,40 @@ function pick(
  * 넷 다 없으면 **빈칸으로 둡니다** — 없는 글을 지어내지 않습니다 (공란의 뜻은
  * 각주가 밝힙니다).
  */
-function detailText(w: DeskWork, project: DeskProject | undefined, asOf: string): string {
-  return ownText(w, asOf) || (project?.current ?? '').trim()
+function detailText(w: DeskWork, project: DeskProject | undefined, asOf: string, week?: Week): string {
+  return ownText(w, asOf, week) || (project?.current ?? '').trim()
 }
 
 /** 업무 자신의 글 — 진행 기록 → 메모 → 맵의 진행 내용 → 분석. 프로젝트 글은 빼고 */
-function ownText(w: DeskWork, asOf: string): string {
+function ownText(w: DeskWork, asOf: string, week?: Week): string {
   return (
+    (week ? weekLogText(w, week, asOf) : '') ||
     latestLog(w, asOf) ||
     (w.detail?.notes ?? '').trim() ||
     (w.assessment ?? '').trim() ||
     (w.detail?.analysis ?? '').trim()
   )
+}
+
+/** 해당 주간(`[week.from, asOf]`) 내 유효한 진행 기록이 2건 이상이면 중복 없이 `' · '` 로 합칩니다 */
+function weekLogText(w: DeskWork, week: Week, asOf: string): string {
+  const bodies: string[] = []
+  const seen = new Set<string>()
+  let count = 0
+  for (const e of w.log ?? []) {
+    if (!e || typeof e !== 'object') continue
+    const { at, body } = e as { at?: unknown; body?: unknown }
+    if (typeof body !== 'string' || !body.trim()) continue
+    const day = typeof at === 'string' ? isoDay(at) : null
+    if (day === null || day < week.from || day > asOf) continue
+    count += 1
+    const trimmed = body.trim()
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed)
+      bodies.push(trimmed)
+    }
+  }
+  return count >= 2 ? bodies.join(' · ') : ''
 }
 
 const NOTE_WORD: Record<Exclude<WeeklyChip, 'done'>, string> = {
@@ -531,8 +541,8 @@ function toRow(
   const chip = chipOf(effective, d, asOf, win)
   const prog = progressOf(effective, chip === 'done', win)
   const note = progressNote(chip, prog)
-  const own = ownText(effective, asOf)
-  const text = own || note || detailText(effective, project, asOf)
+  const own = ownText(effective, asOf, week)
+  const text = own || note || detailText(effective, project, asOf, week)
   return {
     id: effective.id,
     title: effective.title,
@@ -666,11 +676,9 @@ export function groupWork(
     if (pStart === null && pDue === null) continue
 
     const inRange =
-      pStart && pDue
-        ? overlapsRange(pStart, pDue, week)
-        : pStart
-          ? pStart <= week.to
-          : workdaysBefore(pDue!, 10, ctx.holidays) <= week.to && pDue! >= week.from
+      pStart !== null
+        ? pStart <= week.to
+        : workdaysBefore(pDue!, 10, ctx.holidays) <= week.to || Boolean(ms?.some((m) => m.done))
     if (!inRange) continue
 
     const chip: WeeklyChip = pDue && pDue < asOf ? 'late' : 'ing'

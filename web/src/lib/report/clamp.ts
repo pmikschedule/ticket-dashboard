@@ -117,7 +117,7 @@ export function clampText(s: string, w: number, sz: number, maxLines: number): s
 export function briefText(text: string, title: string, w: number, sz: number, maxLines = 2): string {
   let t = text.replace(/\s+/g, ' ').trim()
   const head = title.trim()
-  if (head && t.startsWith(head) && t.length > head.length) {
+  if (head && t.startsWith(head) && t.length > head.length && /^[\s:·—–\-.,/|(\[]/.test(t.slice(head.length))) {
     t = t.slice(head.length).replace(/^[\s—–\-:·|,]+/, '')
   }
   // 괄호만 있던 글이면 괄호를 벗겨 속을 남깁니다 — 빈칸으로 만들지 않습니다
