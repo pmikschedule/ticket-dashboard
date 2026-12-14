@@ -102,15 +102,11 @@ export default function TaskMapPage() {
     : null
   const weeks = resolved?.weeks ?? null
   const week = resolved?.week ?? null
-  // 앞으로는 **스냅샷이 있는 구간까지만.** 그 너머는 그 구간을 닫을 스냅샷이 없어
-  // 앞 구간의 스냅샷을 자기 자신과 비교하게 됩니다 — 2026-09-28 에 그렇게 만든
-  // 보고서가 '금주 완료 0 · 착수 0 · 신규 0' 이었습니다. 스냅샷이 밀렸다는 사실은
-  // 아래 배너가 말합니다.
-  const canForward = Boolean(weeks && week && week.id < weeks.buildable.id)
-  const weekShifted = Boolean(weekPick) && week?.id !== weeks?.buildable.id
+  const canForward = Boolean(weeks && week && week.id < weeks.target.id)
+  const weekShifted = Boolean(weekPick) && week?.id !== weeks?.target.id
   const plan = resolved?.plan ?? null
   // 미리 받아 둡니다 — 생성 버튼이 같은 캐시를 씁니다. 최신 스냅샷은 이미 받았습니다
-  const wanted = plan ? [plan.current, plan.base, ...plan.earlier].filter((d): d is string => Boolean(d)) : []
+  const wanted = plan?.base ? [plan.base] : []
   const others = useSnapshots(wanted.filter((d) => d !== snapshot.data?.day))
   // 2장 운영 현황의 원천. 못 읽어도 보고서는 나와야 하므로 빈 배열로 넘깁니다
   const tickets = useReportTickets()
@@ -160,7 +156,7 @@ export default function TaskMapPage() {
     setScanIssue(null)
     try {
       let fresh = false
-      if (!opt.skipScan && wantsFreshScan(weekPick, todayIso())) {
+      if (!opt.skipScan && wantsFreshScan(weekPick, todayIso(), snapshot.data.day)) {
         if (!user) throw new Error('로그인 정보를 읽지 못했습니다. 새로고침 후 다시 시도하세요')
         const r = await scanDesk({ userId: user.id, onProgress: setProgress, alive: () => alive.current })
         if (!r.ok) {
@@ -176,24 +172,17 @@ export default function TaskMapPage() {
       if (!latest) throw new Error('desk 스냅샷이 없습니다')
       const dayList = (await loader.days(fresh)).map((d) => d.day)
       const { week: w, plan: p } = resolveWeek(latest.day, dayList, weekPick, todayIso())
-      const need = [p.current, p.base, ...p.earlier].filter((d): d is string => Boolean(d))
-      const rows = await loader.byDays(need.filter((d) => d !== latest.day))
+      const rows = p.base && p.base !== latest.day ? await loader.byDays([p.base]) : []
       const byDay = new Map([latest, ...rows].map((r) => [r.day, r]))
 
-      const current = p.current ? byDay.get(p.current) : undefined
-      if (!current) throw new Error(`${rangeLabel(w)} 구간 안에 뜬 desk 스냅샷이 없습니다`)
       const base = p.base ? byDay.get(p.base) : undefined
       // 기준을 못 받았는데 그대로 만들면 '기준 주차 — 비교 대상 없음' 으로 조용히 나갑니다
       if (p.base && !base) throw new Error(`기준 스냅샷(${p.base})을 불러오지 못했습니다. 새로고침 후 다시 시도하세요`)
       const out = buildWeeklyReport({
-        state: current.state as DeskState,
-        day: current.day,
+        state: latest.state as DeskState,
+        day: latest.day,
         base: (base?.state ?? null) as DeskState | null,
         baseDay: base?.day ?? null,
-        earlier: p.earlier.flatMap((d) => {
-          const r = byDay.get(d)
-          return r ? [{ day: r.day, state: r.state as DeskState }] : []
-        }),
         reportedOn: todayIso(),
         entries,
         tickets: tickets.data ?? [],
@@ -276,13 +265,13 @@ export default function TaskMapPage() {
               disabled={!canForward}
               onClick={() => setWeekPick(nextWeek(week).id)}
               className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm hover:bg-slate-50 disabled:opacity-30"
-              title={canForward ? '한 주 뒤 구간' : '스냅샷이 있는 구간까지만 만듭니다'}
+              title={canForward ? '한 주 뒤 구간' : '이번 주가 마지막 구간입니다'}
             >
               ›
             </button>
             <button
               type="button"
-              disabled={building || !plan?.current || snapshotDays.isLoading || others.isLoading || tickets.isLoading}
+              disabled={building || !snapshot.data || snapshotDays.isLoading || others.isLoading || tickets.isLoading}
               onClick={() => void onBuild()}
               className={`ml-1 rounded-lg border px-3 py-1.5 text-sm disabled:opacity-40 ${
                 weeks?.fresh
@@ -290,11 +279,9 @@ export default function TaskMapPage() {
                   : 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
               }`}
               title={
-                plan?.current
-                  ? wantsFreshScan(weekPick, todayIso())
-                    ? 'desk 최신 현황을 먼저 받아 온 뒤 오늘 구간으로 만듭니다'
-                    : `${rangeLabel(week)} 구간으로 만듭니다`
-                  : `${rangeLabel(week)} 구간 안에 뜬 스냅샷이 없어 만들 수 없습니다`
+                wantsFreshScan(weekPick, todayIso(), snapshot.data?.day)
+                  ? `desk 최신 현황을 먼저 받아 온 뒤 ${rangeLabel(week)} 기간의 Projects 항목으로 만듭니다`
+                  : `${rangeLabel(week)} 기간의 Projects 항목으로 만듭니다`
               }
             >
               {building ? (progress?.startsWith('desk') ? '수집 중…' : '만드는 중…') : '주간보고서 생성'}
@@ -320,15 +307,13 @@ export default function TaskMapPage() {
         </button>
       </header>
 
-      {weeks && !weeks.fresh && (
+      {weeks && !weeks.fresh && week && (
         <div className="rounded-lg bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-800 ring-1 ring-amber-200">
-          <b>desk 스냅샷이 {formatDate(snapshot.data!.day)} 에 멈춰 있습니다.</b> 지금 만들면{' '}
-          <b>{rangeLabel(weeks.buildable)}</b> 구간이 나옵니다 — 오늘 기준 구간은{' '}
-          <b>{rangeLabel(weeks.target)}</b> 이고 {weeks.behindWeeks}주 밀렸습니다. 그 뒤에 등록되거나
-          끝난 일은 보고서에 없습니다.
+          desk 수집본이 <b>{formatDate(snapshot.data!.day)}</b> 에 머물러 있습니다 (오늘 기준 {weeks.behindWeeks}주 전).{' '}
+          <b>주간보고서 생성</b>을 누르면 에이전트에 최신 Projects 수집을 먼저 요청한 뒤, 선택한 기간(
+          <b>{rangeLabel(week)}</b>)에 들어 있는 항목을 정리해 만듭니다.
           <br />
-          <b>주간보고서 생성</b>을 누르면 에이전트에 최신 수집을 먼저 요청하고, 받으면 오늘 구간으로
-          만듭니다. 사내 PC 의 에이전트가 켜져 있고 desk 쿠키가 살아 있어야 합니다 (설정 → desk 인증).
+          사내 PC 의 에이전트가 켜져 있고 desk 쿠키가 살아 있어야 합니다 (설정 → desk 인증).
         </div>
       )}
 
@@ -365,13 +350,6 @@ export default function TaskMapPage() {
               </button>
             )}
           </div>
-        </div>
-      )}
-
-      {week && plan && !plan.current && !snapshotDays.isLoading && (
-        <div className="rounded-lg bg-slate-50 px-3 py-2 text-xs leading-relaxed text-slate-700 ring-1 ring-slate-200">
-          <b>{rangeLabel(week)}</b> 구간 안에 뜬 desk 스냅샷이 없어 이 구간은 만들 수 없습니다. 그 주에
-          수집이 멈춰 있었습니다 — desk 는 지난 시점을 돌려주지 않아 복원되지 않습니다.
         </div>
       )}
 

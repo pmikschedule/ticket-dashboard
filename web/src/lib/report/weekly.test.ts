@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { buildWeeklyReport } from './build'
+import { projectRails } from './milestones'
 import { emptyDiff, groupWork, selectPlans } from './weekly'
 import { weekOf } from './week'
 import type { DeskProject, DeskState, DeskWork } from './types'
@@ -290,5 +291,175 @@ describe('보고서 조립까지 — 나눈 자리가 살아남습니다', () =>
       subtitle: 'SW Development Team',
     })
     expect(model.deskUpdatedAt).toBeNull()
+  })
+})
+
+describe('Projects 기간 기준 항목 집계', () => {
+  // 2026-12-08(화) ~ 2026-12-14(월)
+  const W_DEC14 = weekOf('2026-12-14')
+
+  it('1) 주간 기간과 [start, due]가 겹치는 ing/todo 항목을 포함하고, 보고일이 화요일이어도 같은 주 목~금 todo를 누락하지 않습니다', () => {
+    const s = state([
+      work({ id: 'ing-overlap', status: 'ing', start: '2026-12-01', due: '2026-12-10' }),
+      work({ id: 'todo-thu-fri', status: 'todo', start: '2026-12-10', due: '2026-12-11' }),
+    ])
+    const { model } = buildWeeklyReport({
+      state: s,
+      day: '2026-12-08',
+      reportedOn: '2026-12-08', // 화요일
+      base: null,
+      baseDay: null,
+      entries: [],
+      tickets: [],
+      weekId: W_DEC14.id,
+      subtitle: 'SW',
+    })
+    const ids = model.pages.flat().flatMap((g) => g.rows).map((r) => r.id)
+    expect(ids).toContain('ing-overlap')
+    expect(ids).toContain('todo-thu-fri')
+  })
+
+  it('2) 주간 종료일 이후 시작(start > week.to) 및 주간 시작일 이전 마감(due < week.from, 로그 없음) 항목을 제외합니다', () => {
+    const s = state([
+      work({ id: 'future-ing', status: 'ing', start: '2026-12-15', due: '2026-12-20' }),
+      work({ id: 'future-todo', status: 'todo', start: '2026-12-16', due: '2026-12-22' }),
+      work({ id: 'past-due', status: 'ing', start: null, due: '2026-12-07' }),
+      work({ id: 'in-week', status: 'ing', start: '2026-12-09', due: '2026-12-12' }),
+    ])
+    const rows = groupWork(s, emptyDiff(), W_DEC14, W_DEC14.to).flatMap((g) => g.rows)
+    expect(rows.map((r) => r.id)).toEqual(['in-week'])
+  })
+
+  it('3) 역전된 날짜(start > due)도 방어적으로 기간 겹침을 판정합니다', () => {
+    const s = state([
+      work({ id: 'rev-in', status: 'todo', start: '2026-12-12', due: '2026-12-09' }),
+      work({ id: 'rev-out', status: 'todo', start: '2026-12-05', due: '2026-12-01' }),
+    ])
+    const rows = groupWork(s, emptyDiff(), W_DEC14, W_DEC14.to).flatMap((g) => g.rows)
+    expect(rows.map((r) => r.id)).toEqual(['rev-in'])
+  })
+
+  it('4) done 항목이 base 스냅샷에 이미 done이어도 completedOn이 주간 안에 있으면 포함되고, 과거 주간 생성 시 미래 완료일은 ing로 시점 투영됩니다', () => {
+    const wIn = work({ id: 'w-in', status: 'done', start: '2026-12-01', due: '2026-12-11', completedOn: '2026-12-10' })
+    const wFutureDone = work({ id: 'w-proj', status: 'done', start: '2026-12-08', due: '2026-12-18', completedOn: '2026-12-18' })
+    const snap = state([wIn, wFutureDone])
+    const { model } = buildWeeklyReport({
+      state: snap,
+      day: '2026-12-21',
+      reportedOn: '2026-12-21',
+      base: snap,
+      baseDay: '2026-12-07',
+      entries: [],
+      tickets: [],
+      weekId: W_DEC14.id,
+      subtitle: 'SW',
+    })
+    const rows = model.pages.flat().flatMap((g) => g.rows)
+    const rowIn = rows.find((r) => r.id === 'w-in')
+    const rowProj = rows.find((r) => r.id === 'w-proj')
+    expect(rowIn?.chip).toBe('done')
+    expect(rowIn?.schedule).toBe('12/10 완료')
+    expect(rowProj?.chip).toBe('ing')
+    expect(rowProj?.schedule).toBe('12/18')
+  })
+
+  it('5) work.log[].at이 [week.from, week.to] 안에 있는 항목을 포함합니다', () => {
+    const s = state([
+      work({
+        id: 'logged',
+        status: 'todo',
+        start: '2026-11-01',
+        due: '2026-11-10',
+        log: [{ at: '2026-12-11', body: '추가 확인 진행' }],
+      }),
+    ])
+    const rows = groupWork(s, emptyDiff(), W_DEC14, W_DEC14.to).flatMap((g) => g.rows)
+    expect(rows.map((r) => r.id)).toEqual(['logged'])
+  })
+
+  it('6) archived/hold 프로젝트의 미완료 항목·마일스톤 레일·차주 계획을 제외합니다', () => {
+    const s = state(
+      [
+        work({ id: 'w-arch', project: 'p-arch', status: 'ing', due: '2026-12-11' }),
+        work({ id: 'w-hold', project: 'p-hold', status: 'ing', due: '2026-12-11' }),
+        work({ id: 'w-act', project: 'p-act', status: 'ing', due: '2026-12-11' }),
+      ],
+      [
+        project({ key: 'p-arch', archived: true, milestones: [{ name: 'M1', done: false }] }),
+        project({ key: 'p-hold', hold: true, milestones: [{ name: 'M1', done: false }] }),
+        project({ key: 'p-act', milestones: [{ name: 'M1', done: false }] }),
+      ],
+    )
+    const rows = groupWork(s, emptyDiff(), W_DEC14, W_DEC14.to).flatMap((g) => g.rows)
+    expect(rows.map((r) => r.id)).toEqual(['w-act'])
+    expect(projectRails(s).map((r) => r.key)).toEqual(['p-act', 'p-hold'])
+    expect(selectPlans(s, weekOf('2026-12-21'), W_DEC14.to, 10).items).toEqual(['w-act (12/11 지연 · 김)'])
+  })
+
+  it('7) 하위 매칭 work가 0건이고 일정이 주간에 걸친 활성 DeskProject는 요약 행으로 포함되며, TaskMap에서 숨긴 프로젝트는 재생성되지 않습니다', () => {
+    const s = state(
+      [work({ id: 'w-hidden', project: 'p-hidden', status: 'ing', start: '2026-12-08', due: '2026-12-12' })],
+      [
+        project({
+          key: 'p-summary',
+          title: '요약 프로젝트',
+          owner: '박',
+          start: '2026-12-01',
+          due: '2026-12-20',
+          current: 'API 개발 중',
+          milestones: [
+            { name: '설계', done: true },
+            { name: '구현', done: false },
+          ],
+        }),
+        project({
+          key: 'p-hidden',
+          title: '숨김 프로젝트',
+          start: '2026-12-01',
+          due: '2026-12-20',
+        }),
+      ],
+    )
+    const { model } = buildWeeklyReport({
+      state: s,
+      day: '2026-12-14',
+      base: null,
+      baseDay: null,
+      entries: [{ key: 'e-hide', members: ['w-hidden'], hidden: true }],
+      tickets: [],
+      weekId: W_DEC14.id,
+      subtitle: 'SW',
+    })
+    const rows = model.pages.flat().flatMap((g) => g.rows)
+    expect(rows.map((r) => r.id)).toEqual(['project:p-summary'])
+    expect(rows[0]).toMatchObject({
+      id: 'project:p-summary',
+      title: '구현',
+      owner: '박',
+      chip: 'ing',
+      schedule: '12/20',
+      progress: 50,
+      detail: 'API 개발 중',
+    })
+  })
+
+  it('8) TaskMap 병합 항목의 하위 구성원 중 일부가 해당 주간에 속할 때 누락 없이 포함됩니다', () => {
+    const s = state([
+      work({ id: 'm1', project: 'p1', status: 'done', completedOn: '2026-11-20', due: '2026-11-20' }),
+      work({ id: 'm2', project: 'p1', status: 'ing', start: '2026-12-09', due: '2026-12-18' }),
+    ], [project({ key: 'p1' })])
+    const { model } = buildWeeklyReport({
+      state: s,
+      day: '2026-12-14',
+      base: null,
+      baseDay: null,
+      entries: [{ key: 'merged-1', title: '통합 업무', members: ['m1', 'm2'] }],
+      tickets: [],
+      weekId: W_DEC14.id,
+      subtitle: 'SW',
+    })
+    const rows = model.pages.flat().flatMap((g) => g.rows)
+    expect(rows.map((r) => r.id)).toEqual(['merged-1'])
+    expect(rows[0]!.detail).toContain('구성 1/2')
   })
 })

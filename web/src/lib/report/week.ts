@@ -238,7 +238,7 @@ export function resolveWeek(
   today: string,
 ): { weeks: WeekTarget; week: Week; plan: ReturnType<typeof snapshotsFor> } {
   const weeks = weekForSnapshot(latestDay, today)
-  const week = pick ? (parseWeekLabel(pick) ?? weeks.buildable) : weeks.buildable
+  const week = pick ? (parseWeekLabel(pick) ?? weeks.target) : weeks.target
   const plan = snapshotsFor([...days, latestDay], week)
   return { weeks, week, plan }
 }

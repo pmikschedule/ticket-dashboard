@@ -225,7 +225,7 @@ describe('buildWeeklyReport — 한 장을 넘기지 않습니다', () => {
     const s: DeskState = {
       ...state(0),
       work: Array.from({ length: 20 }, (_, i) =>
-        work({ id: `w${i}`, title: `업무 ${i}`, project: `p${i}`, due: '2026-08-01' }),
+        work({ id: `w${i}`, title: `업무 ${i}`, project: `p${i}`, due: '2026-08-07' }),
       ),
       projects: Array.from({ length: 20 }, (_, i) => ({
         key: `p${i}`,

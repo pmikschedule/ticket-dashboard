@@ -39,7 +39,10 @@ export interface MapIssues {
 export interface MapResult {
   state: DeskState
   issues: MapIssues
+  hiddenProjects?: Set<string>
 }
+
+export type AppliedMap = MapResult
 
 /** 통합된 항목이 달고 다니는 꼬리표. 렌더러가 '구성 2/3' 을 쓸 때 봅니다 */
 export interface MergedInfo {
@@ -53,6 +56,7 @@ export interface MergedInfo {
 /** `DeskWork` 를 그대로 흉내 내되 통합 정보를 얹습니다 (아래 계층은 몰라도 됩니다) */
 export interface ReportWork extends DeskWork {
   merged?: MergedInfo
+  memberWorks?: DeskWork[]
 }
 
 const first = <T>(xs: (T | null | undefined)[]): T | null => xs.find((x) => x != null) ?? null
@@ -149,6 +153,7 @@ function mergeMembers(entry: TaskEntry, members: DeskWork[]): ReportWork {
     // 구성원의 진행 기록을 모아 둡니다. 통합 항목의 진행사항은 **구성원 중 가장
     // 최근 기록**이어야 합니다 — 비워 두면 묶는 순간 그 주의 진행이 사라집니다.
     log: members.flatMap((m) => m.log ?? []),
+    memberWorks: members,
     merged: {
       entryKey: entry.key,
       total: members.length,
@@ -185,6 +190,7 @@ export function applyTaskMap(state: DeskState, map: TaskMapLike): MapResult {
   const emptied: string[] = []
 
   const built: ReportWork[] = []
+  const hiddenProjects = new Set<string>()
   let hidden = 0
 
   for (const entry of map.entries) {
@@ -207,6 +213,8 @@ export function applyTaskMap(state: DeskState, map: TaskMapLike): MapResult {
     }
     if (entry.hidden) {
       hidden += 1
+      const proj = entry.project !== undefined ? entry.project : members[0]?.project ?? null
+      if (typeof proj === 'string' && proj) hiddenProjects.add(proj)
       continue
     }
 
@@ -218,6 +226,7 @@ export function applyTaskMap(state: DeskState, map: TaskMapLike): MapResult {
   return {
     state: { ...state, work: [...built, ...rest] },
     issues: { unmapped: rest.length, hidden, broken, emptied },
+    hiddenProjects,
   }
 }
 

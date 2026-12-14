@@ -29,13 +29,14 @@ function projectProgress(project: DeskProject | undefined): number | null {
   return Math.round((ms.filter((m) => m.done).length / ms.length) * 100)
 }
 
-import { mergedLabel } from './apply'
+import { mergedLabel, type ReportWork } from './apply'
 import { briefText, clampText, listLine, wrapLines } from './clamp'
 import {
   holidaySet,
   inProgressBySchedule,
   progressOf,
   scheduleWindow,
+  workdaysBefore,
   type RowProgress,
   type ScheduleWindow,
 } from './schedule'
@@ -304,43 +305,107 @@ function scheduleOf(w: DeskWork, changedFrom: string | null): string {
   return before ? `${before} → ${now}` : now
 }
 
+function isoDay(s?: string | null): string | null {
+  if (!s) return null
+  return /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : null
+}
+
+function hasLogInWeek(w: DeskWork, week: Week): boolean {
+  return (w.log ?? []).some((e) => {
+    if (!e || typeof e !== 'object') return false
+    const at = (e as { at?: unknown }).at
+    const d = typeof at === 'string' ? isoDay(at) : null
+    return d !== null && d >= week.from && d <= week.to
+  })
+}
+
+function overlapsRange(start: string, end: string, week: Week): boolean {
+  const lo = start <= end ? start : end
+  const hi = start <= end ? end : start
+  return lo <= week.to && hi >= week.from
+}
+
+function isSingleWorkInWeek(
+  w: DeskWork,
+  proj: DeskProject | undefined,
+  d: WorkDiff,
+  week: Week,
+  ctx: ScheduleCtx,
+  allowUndatedAdded: boolean,
+): boolean {
+  if (w.status === 'hold') return false
+
+  if (proj?.archived || proj?.hold) {
+    return (w.status === 'done' && inWeek(w.completedOn, week)) || hasLogInWeek(w, week)
+  }
+
+  if (w.status === 'done') {
+    const doneDay = isoDay(w.completedOn)
+    if (doneDay !== null) {
+      if (doneDay >= week.from && doneDay <= week.to) return true
+      if (doneDay < week.from) return false
+      const dueDay = isoDay(w.due)
+      const estStart = isoDay(w.start) ?? (dueDay ? workdaysBefore(dueDay, 10, ctx.holidays) : null)
+      return (estStart !== null && estStart <= week.to) || hasLogInWeek(w, week)
+    }
+    if (isoDay(w.due)) return inWeek(w.due, week)
+    if (isoDay(w.start)) return inWeek(w.start, week)
+    return hasLogInWeek(w, week) || (allowUndatedAdded && d.done.has(w.id))
+  }
+
+  // w.status === 'ing' | 'todo'
+  if (hasLogInWeek(w, week)) return true
+
+  const startDay = isoDay(w.start)
+  const dueDay = isoDay(w.due)
+
+  if (startDay && dueDay) {
+    return overlapsRange(startDay, dueDay, week)
+  }
+  if (startDay && !dueDay) {
+    if (startDay > week.to) return false
+    if (startDay >= week.from) return true
+    if (w.status === 'ing') {
+      const pDue = isoDay(proj?.due)
+      return !pDue || pDue >= week.from
+    }
+    return false
+  }
+  if (!startDay && dueDay) {
+    const estStart = workdaysBefore(dueDay, 10, ctx.holidays)
+    return estStart <= week.to && dueDay >= week.from
+  }
+
+  if (w.status === 'ing') {
+    const pStart = isoDay(proj?.start)
+    const pDue = isoDay(proj?.due)
+    return (!pStart || pStart <= week.to) && (!pDue || pDue >= week.from)
+  }
+  return Boolean(allowUndatedAdded && d.added.has(w.id))
+}
+
 /**
- * 그 주의 보고 대상.
- *
- * - 그 주에 완료된 것
- * - 진행 중인 것
- * - 마감일이 지난 미완료(지연)
- * - **그 주에 새로 생긴 것** — 아직 `todo` 라도 넣습니다. 이번 주의 변화입니다
- *
- * 손도 안 댄 `todo` 는 빠집니다. 주간보고는 그 주에 무슨 일이 있었는지를 적는
- * 문서이지 백로그 목록이 아닙니다 (전수는 `npm run list` 가 냅니다).
- *
- * **'금주 완료' 의 근거는 `completedOn` 이 아니라 스냅샷 사이의 전이입니다**
- * (기획서 6.4). desk 의 완료일은 사람이 적는 값이라 비어 있거나 과거로 적히는
- * 일이 있고, 그것을 기준으로 삼으면 **이번 주에 실제로 끝난 일이 어느 주간
- * 보고서에도 안 나옵니다.** 실측 38건 중에도 `done` 인데 완료일이 빈 건이 있습니다.
- * 비교 대상이 없는 첫 주차에만 완료일로 판정합니다 — 그때는 전이를 볼 수 없습니다.
+ * 그 주의 보고 대상 (`Projects` 기간 `[week.from, week.to]` 기준).
  */
 function pick(
   state: DeskState,
   d: WorkDiff,
   week: Week,
-  asOf: string,
-  hasBaseline: boolean,
   ctx: ScheduleCtx,
+  allowUndatedAdded: boolean,
 ): DeskWork[] {
+  const projects = new Map<string, DeskProject>(state.projects.map((p) => [p.key, p]))
   return state.work.filter((w) => {
-    // 보류는 파이프라인의 단계가 아니라 옆길입니다. 표에서 빼고 3장으로 올립니다
-    // (`heldRows`). 진행중에 섞으면 멈춰 있는 일이 '일하고 있는 것' 으로 읽힙니다.
-    if (w.status === 'hold') return false
-    if (d.added.has(w.id)) return true
-    if (w.status === 'done') {
-      return hasBaseline ? d.done.has(w.id) : inWeek(w.completedOn, week)
+    const rw = w as ReportWork
+    const ownProj = w.project ? projects.get(w.project) : undefined
+    if (rw.memberWorks?.length) {
+      return (
+        rw.memberWorks.some((m) =>
+          isSingleWorkInWeek(m, (m.project ? projects.get(m.project) : undefined) ?? ownProj, d, week, ctx, allowUndatedAdded),
+        ) || isSingleWorkInWeek(w, ownProj, d, week, ctx, allowUndatedAdded)
+      )
     }
-    if (w.status === 'ing') return true
-    // 대기여도 일정 창 안이면 진행 중인 일입니다 (`chipOf`)
-    if (inProgressBySchedule(w, windowOf(w, ctx))) return true
-    return Boolean(w.due && w.due < asOf)
+    return isSingleWorkInWeek(w, ownProj, d, week, ctx, allowUndatedAdded)
   })
 }
 
@@ -454,28 +519,34 @@ function toRow(
   asOf: string,
   project: DeskProject | undefined,
   ctx: ScheduleCtx,
+  week: Week,
 ): WeeklyRow {
-  const changedFrom = d.dueChangedFrom.get(w.id) ?? null
-  const win = windowOf(w, ctx)
-  const chip = chipOf(w, d, asOf, win)
-  const prog = progressOf(w, chip === 'done', win)
+  const doneDay = isoDay(w.completedOn)
+  const effective: DeskWork =
+    w.status === 'done' && doneDay !== null && doneDay > week.to
+      ? { ...w, status: 'ing' as const, completedOn: null }
+      : w
+  const changedFrom = d.dueChangedFrom.get(effective.id) ?? null
+  const win = windowOf(effective, ctx)
+  const chip = chipOf(effective, d, asOf, win)
+  const prog = progressOf(effective, chip === 'done', win)
   const note = progressNote(chip, prog)
-  const own = ownText(w, asOf)
-  const text = own || note || detailText(w, project, asOf)
+  const own = ownText(effective, asOf)
+  const text = own || note || detailText(effective, project, asOf)
   return {
-    id: w.id,
-    title: w.title,
-    owner: (w.owner ?? '').trim() || '—',
-    detail: withMergedLabel(w, text),
-    detailAt: detailDate(w, asOf),
+    id: effective.id,
+    title: effective.title,
+    owner: (effective.owner ?? '').trim() || '—',
+    detail: withMergedLabel(effective, text),
+    detailAt: detailDate(effective, asOf),
     chip,
     progress: prog.value,
     ...(prog.estimated ? { estimated: true } : {}),
     ...(own && note ? { appendNote: note } : {}),
     ...(!own && note ? { noteOnly: true } : {}),
-    schedule: scheduleOf(w, changedFrom),
-    date: w.status === 'done' ? (w.completedOn ?? w.due) : w.due,
-    due: w.due,
+    schedule: scheduleOf(effective, changedFrom),
+    date: effective.status === 'done' ? (effective.completedOn ?? effective.due) : effective.due,
+    due: effective.due,
     dueChangedFrom: changedFrom,
   }
 }
@@ -528,13 +599,15 @@ export function groupWork(
   d: WorkDiff,
   week: Week,
   asOf: string,
-  hasBaseline = false,
+  _hasBaseline = false,
   /** 일정 판단 기준일(보고일). 없으면 `asOf` */
   ref: string = asOf,
+  extra?: { hiddenProjects?: Set<string>; allowUndatedAdded?: boolean },
 ): WeeklyGroup[] {
   const projects = new Map<string, DeskProject>(state.projects.map((p) => [p.key, p]))
   const ctx = scheduleCtx(state, ref)
-  const picked = pick(state, d, week, asOf, hasBaseline, ctx)
+  const allowUndatedAdded = extra?.allowUndatedAdded ?? true
+  const picked = pick(state, d, week, ctx, allowUndatedAdded)
 
   const buckets = new Map<string, DeskWork[]>()
   const loose: DeskWork[] = []
@@ -552,7 +625,7 @@ export function groupWork(
     const project = projects.get(key)
     const ms = project?.milestones ?? null
     const rows = dedupeBorrowed(
-      works.map((w) => toRow(w, d, asOf, projects.get(w.project ?? ''), ctx)).sort(sortRows),
+      works.map((w) => toRow(w, d, asOf, projects.get(w.project ?? ''), ctx, week)).sort(sortRows),
       project,
     )
     return {
@@ -577,13 +650,67 @@ export function groupWork(
     }
   }
 
-  const groups = [...buckets.entries()]
-    .map(([key, works]) => make(key, projects.get(key)?.title ?? key, works, false))
-    .sort((a, b) => {
-      if (a.counts.late !== b.counts.late) return b.counts.late - a.counts.late
-      if (a.rows.length !== b.rows.length) return b.rows.length - a.rows.length
-      return a.title.localeCompare(b.title, 'ko')
+  const groups: WeeklyGroup[] = [...buckets.entries()].map(([key, works]) =>
+    make(key, projects.get(key)?.title ?? key, works, false),
+  )
+
+  for (const p of state.projects) {
+    if (buckets.has(p.key)) continue
+    if (p.archived || p.hold || extra?.hiddenProjects?.has(p.key)) continue
+    const ms = p.milestones ?? null
+    const isCompleted = Boolean(ms && ms.length > 0 && ms.every((m) => m.done)) || (p.current ?? '').trim() === '완료'
+    if (isCompleted) continue
+
+    const pStart = isoDay(p.start)
+    const pDue = isoDay(p.due)
+    if (pStart === null && pDue === null) continue
+
+    const inRange =
+      pStart && pDue
+        ? overlapsRange(pStart, pDue, week)
+        : pStart
+          ? pStart <= week.to
+          : workdaysBefore(pDue!, 10, ctx.holidays) <= week.to && pDue! >= week.from
+    if (!inRange) continue
+
+    const chip: WeeklyChip = pDue && pDue < asOf ? 'late' : 'ing'
+    const owner = (p.owner ?? '').trim()
+    const summaryRow: WeeklyRow = {
+      id: `project:${p.key}`,
+      chip,
+      title: p.milestones?.find((m) => !m.done)?.name?.trim() || p.title,
+      owner,
+      schedule: shortDate(pDue) || '(계획)',
+      due: pDue,
+      date: pDue,
+      dueChangedFrom: null,
+      progress: p.milestones?.length ? Math.round((p.milestones.filter((m) => m.done).length / p.milestones.length) * 100) : null,
+      detail: (p.current ?? p.overview ?? p.assessment ?? '').trim(),
+    }
+    groups.push({
+      key: p.key,
+      title: p.title,
+      standalone: false,
+      continued: false,
+      owners: owner ? [owner] : [],
+      counts: {
+        done: 0,
+        started: 0,
+        ing: chip === 'ing' ? 1 : 0,
+        late: chip === 'late' ? 1 : 0,
+        added: 0,
+      },
+      milestones: ms && ms.length > 0 ? { done: ms.filter((m) => m.done).length, total: ms.length } : null,
+      progress: projectProgress(p),
+      rows: [summaryRow],
     })
+  }
+
+  groups.sort((a, b) => {
+    if (a.counts.late !== b.counts.late) return b.counts.late - a.counts.late
+    if (a.rows.length !== b.rows.length) return b.rows.length - a.rows.length
+    return a.title.localeCompare(b.title, 'ko')
+  })
 
   if (loose.length > 0) groups.push(make(STANDALONE_TITLE, STANDALONE_TITLE, loose, true))
   return groups
@@ -601,15 +728,19 @@ export function groupWork(
  * desk 에 보류 사유 필드가 없어 담당자와 소속만 적습니다.
  */
 export function heldItems(state: DeskState): { label: string; body: string }[] {
-  const projects = new Map(state.projects.map((p) => [p.key, p.title]))
+  const projects = new Map(state.projects.map((p) => [p.key, p]))
   return state.work
-    .filter((w) => w.status === 'hold')
+    .filter((w) => {
+      if (w.status !== 'hold') return false
+      const proj = w.project ? projects.get(w.project) : undefined
+      return !proj?.archived
+    })
     .map((w) => ({
       label: w.title,
       body: [
         '보류',
         (w.owner ?? '').trim() || null,
-        w.project ? projects.get(w.project) : null,
+        w.project ? projects.get(w.project)?.title : null,
         (w.detail?.notes ?? w.assessment ?? '').trim() || null,
       ]
         .filter(Boolean)
@@ -650,10 +781,13 @@ export function selectPlans(
   asOf: string,
   max: number,
 ): { items: string[]; total: number } {
+  const projects = new Map(state.projects.map((p) => [p.key, p]))
   const byDue = (a: DeskWork, b: DeskWork) => (a.due ?? '').localeCompare(b.due ?? '')
-  const open = state.work.filter(
-    (w) => w.status !== 'done' && w.status !== 'hold' && Boolean(w.due),
-  )
+  const open = state.work.filter((w) => {
+    if (w.status === 'done' || w.status === 'hold' || !w.due) return false
+    const proj = w.project ? projects.get(w.project) : undefined
+    return !proj?.archived && !proj?.hold
+  })
   // 경계가 `asOf` 하나라 두 목록은 겹치지도 비지도 않습니다.
   const late = open.filter((w) => (w.due as string) < asOf).sort(byDue)
   const upcoming = open.filter((w) => (w.due as string) >= asOf && (w.due as string) <= next.to).sort(byDue)
@@ -714,6 +848,8 @@ export interface WeeklyOptions {
   table: WeeklyTableOptions
   /** 그 주 운영 현황의 원천. 대시보드를 못 읽었으면 빈 배열 */
   tickets: ReportTicket[]
+  /** 태스크 맵에서 숨김 처리된 프로젝트 키 집합 */
+  hiddenProjects?: Set<string>
 }
 
 /** 마감일 짧은 꼴. 없으면 `(계획)` — 일정 칸과 같은 말을 씁니다 */
@@ -745,7 +881,11 @@ export function buildWeekly(
   // 진행 창·진척률은 **보고일** 기준입니다 (구간 마감이 이르면 구간 마감). 지연은 위 asOf
   const ref = lateAsOf(opt.week, opt.reportedOn)
   const d = diffWork(before, state, opt.widened?.from)
-  const grouped = groupWork(state, d, opt.week, asOf, opt.baseline !== null, ref)
+  const allowUndatedAdded = opt.snapshotDay ? inWeek(opt.snapshotDay, opt.week) : true
+  const grouped = groupWork(state, d, opt.week, asOf, opt.baseline !== null, ref, {
+    hiddenProjects: opt.hiddenProjects,
+    allowUndatedAdded,
+  })
   // 진행사항은 칸 폭을 알아야 줄일 수 있습니다. 칸 폭을 모르면(테스트 등) 원문 그대로
   const cols = opt.table.cols
   const all = cols ? grouped.map((g) => ({ ...g, rows: g.rows.map((r) => briefRow(r, cols.detail)) })) : grouped
@@ -808,14 +948,16 @@ export function buildWeekly(
     items: selectPlans(state, opt.nextWeek, asOf, fitted.maxPlans).items,
     total: allPlans.total,
   }
+  const rails = projectRails(state)
+  const activeProjects = state.projects.filter((p) => !p.archived)
   // 마일스톤이 없는 프로젝트는 레일에 그릴 것이 없어 빠집니다. 몇 개인지 적습니다.
-  const railless = state.projects.length - projectRails(state).length
+  const railless = activeProjects.length - rails.length
   const held = heldItems(state).length
   const footnotes: string[] = []
   if (held > 0) footnotes.push(`보류 ${held}건은 표에서 빼고 3장에 실었습니다`)
   if (railless > 0) footnotes.push(`마일스톤 없는 프로젝트 ${railless}개는 진행 장에서 제외`)
   if (!opt.baseline) {
-    footnotes.push('기준 주차 — 지난주 스냅샷이 없어 변화분(완료·착수·신규·일정변경)을 산출하지 않았습니다')
+    footnotes.push('지난주 비교 스냅샷이 없어 착수·신규·일정변경 비교는 생략했습니다')
   }
   if (fitted.folded > 0) {
     footnotes.push(`지면에 맞추려고 같은 프로젝트·같은 상태 ${fitted.folded}묶음을 한 행으로 합쳤습니다`)
@@ -865,7 +1007,7 @@ export function buildWeekly(
     pages: fitted.pages,
     layout: fitted.mode,
     ops,
-    rails: projectRails(state),
+    rails,
     changes: changes.slice(0, fitted.maxChanges),
     plans: plans.items,
     footnotes,

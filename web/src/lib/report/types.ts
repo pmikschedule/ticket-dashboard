@@ -70,6 +70,8 @@ export interface DeskProject {
   milestones: DeskMilestone[] | null
   /** 프로젝트째 멈춰 있음. desk 화면의 `보류` 배지 */
   hold?: boolean
+  owner?: string | null
+  archived?: boolean
   participants: string[] | null
   start: string | null
   due: string | null

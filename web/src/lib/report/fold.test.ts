@@ -262,10 +262,10 @@ describe('차주 계획 — 금주 마감 중 아직 안 온 것도 싣습니다
   })
 })
 
-describe('금주 처리 없음 — 비교 기준을 한 주씩 앞당깁니다', () => {
-  // 추석 주. 9/14 → 9/21 사이에 두 건이 끝났고 9/21 → 9/28 사이에는 아무것도 안 끝났습니다
+describe('기간 기준 완료 항목 엄격 필터링 — 기준 앞당김 없음', () => {
+  // 9/16, 9/18 완료 항목이 있을 때 9/21 주에서는 base 스냅샷 완료 여부와 무관하게 포함되고,
+  // 9/28 주에서는 앞당김 없이 제외됩니다.
   const p = [project('p')]
-  const s914 = state([work({ id: 'a', project: 'p' }), work({ id: 'b', project: 'p' }), work({ id: 'c', project: 'p' })], p)
   const s921 = state(
     [
       work({ id: 'a', project: 'p', status: 'done', completedOn: '2026-09-16' }),
@@ -279,68 +279,42 @@ describe('금주 처리 없음 — 비교 기준을 한 주씩 앞당깁니다',
     work: [...s921.work, work({ id: 'd', project: 'p', title: '연휴 뒤 새 일' })],
     holidays: [{ date: '2026-09-24', until: '2026-09-25', name: '추석 연휴' }],
   }
-  const build = (earlier: { day: string; state: DeskState }[]) =>
-    buildWeeklyReport({
-      state: s928,
-      day: '2026-09-28',
-      base: s921,
-      baseDay: '2026-09-21',
-      earlier,
-      reportedOn: '2026-09-28',
-      entries: [],
-      tickets: [],
-      weekId: '2026-09-28',
-      subtitle: 'SW',
-    }).model
 
-  it('직전 주 처리분을 담고, 담았다는 사실과 까닭을 남깁니다', () => {
-    const m = build([{ day: '2026-09-14', state: s914 }])
-    expect(m.baseline).toBe('2026-09-14')
-    expect(m.summary.done).toBe(2)
-    expect(m.widened).toEqual({ from: '2026-09-15', range: '9/15(화) ~ 9/28(월)', reason: '추석 연휴(9/24~9/25)' })
-    // 금주에 새로 생긴 일도 그대로 남습니다
-    expect(m.pages.flat().flatMap((g) => g.rows).some((r) => r.title === '연휴 뒤 새 일')).toBe(true)
-  })
-
-  it('금주에 끝난 일이 있으면 당기지 않습니다', () => {
+  it('9/16·9/18 완료 항목은 base 스냅샷 완료 여부와 무관하게 9/21 주(9/15~9/21)에 done: 2 로 포함됩니다', () => {
+    // base(s921)에 이미 done 으로 들어 있어도 completedOn 이 9/15~9/21 안이면 포함됩니다
     const m = buildWeeklyReport({
       state: s921,
       day: '2026-09-21',
-      base: s914,
+      base: s921,
       baseDay: '2026-09-14',
-      earlier: [{ day: '2026-09-01', state: s914 }],
+      earlier: [{ day: '2026-09-07', state: state([], p) }],
+      reportedOn: '2026-09-21',
       entries: [],
       tickets: [],
       weekId: '2026-09-21',
       subtitle: 'SW',
     }).model
     expect(m.widened).toBeNull()
-    expect(m.baseline).toBe('2026-09-14')
+    expect(m.summary.done).toBe(2)
   })
 
-  it('당겨도 완료가 없으면 원래 기준으로 둡니다 — 없는 것을 합쳐 봐야 표만 흐려집니다', () => {
-    const m = build([{ day: '2026-09-14', state: s921 }])
-    expect(m.widened).toBeNull()
-    expect(m.baseline).toBe('2026-09-21')
-  })
-
-  it('앞선 스냅샷을 안 주면 당기지 않습니다', () => {
-    expect(build([]).widened).toBeNull()
-  })
-
-  it('휴일이 없으면 까닭을 지어내지 않습니다', () => {
+  it('9/28 주(9/22~9/28)에서는 앞당김 없이 지난 주 완료분을 제외합니다 (widened: null, done: 0)', () => {
     const m = buildWeeklyReport({
-      state: { ...s928, holidays: [] },
+      state: s928,
       day: '2026-09-28',
       base: s921,
       baseDay: '2026-09-21',
-      earlier: [{ day: '2026-09-14', state: s914 }],
+      earlier: [{ day: '2026-09-14', state: state([], p) }],
+      reportedOn: '2026-09-28',
       entries: [],
       tickets: [],
       weekId: '2026-09-28',
       subtitle: 'SW',
     }).model
-    expect(m.widened?.reason).toBeNull()
+    expect(m.widened).toBeNull()
+    expect(m.baseline).toBe('2026-09-21')
+    expect(m.summary.done).toBe(0)
+    expect(m.pages.flat().flatMap((g) => g.rows).some((r) => r.title === '연휴 뒤 새 일')).toBe(true)
   })
 })
 
@@ -441,9 +415,7 @@ describe('진행사항 줄바꿈 — 어느 뷰어에서든 같은 두 줄', () 
   })
 })
 
-describe('기준을 앞당길 때 — 완료일이 앞당긴 기간보다 앞선 일은 처리분이 아닙니다 (2026-11-30)', () => {
-  // 11/16 스냅샷은 desk 갱신이 10/12 에 멈춘 것이고, 11/20 에 desk 에서 10월 완료분을
-  // 뒤늦게 '완료' 로 바꿨습니다. 11/23 → 11/30 사이에는 끝난 일이 없습니다.
+describe('기간 기준 완료 항목 엄격 필터링 — 10/17 · 11/19 완료', () => {
   const p = [project('p')]
   const s1116 = state([work({ id: 'old', project: 'p', title: '10월에 끝난 일' }), work({ id: 'new', project: 'p', title: '11월에 끝난 일' })], p)
   const s1123 = state(
@@ -453,36 +425,41 @@ describe('기준을 앞당길 때 — 완료일이 앞당긴 기간보다 앞선
     ],
     p,
   )
-  const run = (earlierState: DeskState) =>
-    buildWeeklyReport({
+
+  it('11/23 주(11/17~11/23)에서는 11/19 1건만 포함됩니다', () => {
+    const m = buildWeeklyReport({
+      state: s1123,
+      day: '2026-11-23',
+      base: s1116,
+      baseDay: '2026-11-16',
+      reportedOn: '2026-11-23',
+      entries: [],
+      tickets: [],
+      weekId: '2026-11-23',
+      subtitle: 'SW',
+    }).model
+    const titles = m.pages.flat().flatMap((g) => g.rows).map((r) => r.title)
+    expect(m.widened).toBeNull()
+    expect(titles).toEqual(['11월에 끝난 일'])
+    expect(m.summary.done).toBe(1)
+  })
+
+  it('11/30 주(11/24~11/30)에서는 둘 다 제외됩니다', () => {
+    const m = buildWeeklyReport({
       state: s1123,
       day: '2026-11-30',
       base: s1123,
       baseDay: '2026-11-23',
-      earlier: [{ day: '2026-11-16', state: earlierState }],
+      earlier: [{ day: '2026-11-16', state: s1116 }],
       reportedOn: '2026-11-30',
       entries: [],
       tickets: [],
       weekId: '2026-11-30',
       subtitle: 'SW',
     }).model
-
-  it('앞당긴 기간(11/17~) 안에서 끝난 일만 완료로 싣습니다', () => {
-    const m = run(s1116)
     const titles = m.pages.flat().flatMap((g) => g.rows).map((r) => r.title)
-    expect(m.widened?.from).toBe('2026-11-17')
-    expect(titles).toEqual(['11월에 끝난 일'])
-    expect(m.summary.done).toBe(1)
-  })
-
-  it('앞당긴 기간 안에서 끝난 일이 하나도 없으면 당기지 않습니다', () => {
-    const only = state([work({ id: 'old', project: 'p', title: '10월에 끝난 일' })], p)
-    const now = state([work({ id: 'old', project: 'p', title: '10월에 끝난 일', status: 'done', completedOn: '2026-10-17' })], p)
-    const m = buildWeeklyReport({
-      state: now, day: '2026-11-30', base: now, baseDay: '2026-11-23',
-      earlier: [{ day: '2026-11-16', state: only }], reportedOn: '2026-11-30',
-      entries: [], tickets: [], weekId: '2026-11-30', subtitle: 'SW',
-    }).model
     expect(m.widened).toBeNull()
+    expect(titles).toEqual([])
+    expect(m.summary.done).toBe(0)
   })
 })

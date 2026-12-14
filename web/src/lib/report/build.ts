@@ -10,8 +10,8 @@ import { ISSUES, PLANS, STANDALONE_RULE, TABLE, TABLE_CONT } from './layout'
 import type { TaskEntry } from '../taskmap'
 import type { ReportTicket } from './ops'
 import type { DeskState } from './types'
-import { buildWeekly, diffWork, type WeeklyModel } from './weekly'
-import { addDays, holidaysIn, nextWeek, parseWeekLabel, rangeLabel, weekOf, type Week } from './week'
+import { buildWeekly, type WeeklyModel } from './weekly'
+import { nextWeek, parseWeekLabel, rangeLabel, weekOf, type Week } from './week'
 
 export interface BuildInput {
   /** 그 주의 마감 상태를 담은 스냅샷 */
@@ -54,16 +54,19 @@ export function buildWeeklyReport(input: BuildInput): BuildOutput {
   const week = (input.weekId ? parseWeekLabel(input.weekId) : null) ?? weekOf(input.day)
 
   const now = applyTaskMap(input.state, { entries: input.entries })
-  const pick = pickBaseline(input, now.state, week)
+  const before = input.base ? applyTaskMap(input.base, { entries: input.entries }).state : null
+  const baseline = input.base ? input.baseDay : null
+  const widened = null
 
-  const model = buildWeekly(pick.before, now.state, {
+  const model = buildWeekly(before, now.state, {
     week,
     nextWeek: nextWeek(week),
     reportedOn: input.reportedOn ?? input.day,
     snapshotDay: input.day,
-    widened: pick.widened,
+    widened,
     subtitle: input.subtitle,
-    baseline: pick.day,
+    baseline,
+    hiddenProjects: now.hiddenProjects,
     // 정체(3주 연속)는 스냅샷 3주치가 쌓여야 판정합니다. 화면에서는 아직
     // 과거 스냅샷을 여러 개 내려받지 않으므로 비워 두고, 못 잰다는 사실은
     // buildWeekly 가 각주에 적습니다.
@@ -101,11 +104,6 @@ export function buildWeeklyReport(input: BuildInput): BuildOutput {
   })
 
   model.footnotes.push(...mapFootnotes(now.issues, input.entries.length > 0))
-  if (pick.widened) {
-    model.footnotes.push(
-      `금주 완료 없음${pick.widened.reason ? ` (${pick.widened.reason})` : ''} — ${pick.widened.range} 처리분까지 담았습니다`,
-    )
-  }
   if (input.day > week.to) {
     // 그 주 마감 뒤에 뜬 스냅샷이 없어 이후 상태로 만들었다는 사실을 밝힙니다
     model.footnotes.push(`구간 마감(${week.to}) 이후 스냅샷(${input.day}) 기준`)
@@ -121,47 +119,4 @@ export function buildWeeklyReport(input: BuildInput): BuildOutput {
     nextLabel: rangeLabel(nextWeek(week)),
     fileName: `주간업무보고_${week.id}.pptx`,
   }
-}
-
-/**
- * 비교 기준 고르기 — **금주에 처리된 일이 없으면 한 주씩 앞당깁니다.**
- *
- * 연휴가 낀 주(2026-09-22 ~ 9/28, 추석)는 완료가 0 입니다. 지난주 스냅샷과만
- * 비교하면 표에는 진행중 몇 줄만 남고, 바로 전 주에 끝낸 아홉 건은 그 주 보고를
- * 걸렀다면 **어느 보고서에도 안 실립니다.** 그래서 완료가 나올 때까지 기준을 한
- * 주씩 당겨 직전 처리분을 담고, 그 사실을 요약 띠에 적습니다(`widened`).
- *
- * '처리' 는 **완료**입니다. 착수·신규만 있는 주도 처리한 일은 없는 주입니다.
- * 끝까지 당겨도 완료가 없으면 원래 기준으로 돌아갑니다 — 두 주를 합쳐도 없는
- * 것을 합쳐 봐야 표만 흐려집니다.
- *
- * 맵은 양쪽에 똑같이 얹습니다 (위 `buildWeeklyReport` 주석과 같은 이유).
- */
-function pickBaseline(
-  input: BuildInput,
-  now: DeskState,
-  week: Week,
-): { before: DeskState | null; day: string | null; widened: WeeklyModel['widened'] } {
-  const map = { entries: input.entries }
-  const own = input.base ? applyTaskMap(input.base, map).state : null
-  const plain = { before: own, day: input.baseDay, widened: null }
-  if (!own || diffWork(own, now).done.size > 0) return plain
-
-  for (const e of input.earlier ?? []) {
-    const before = applyTaskMap(e.state, map).state
-    // 담기는 기간은 그 스냅샷 **다음 날**이 속한 구간부터입니다 (월 18:00 스냅샷이면 화요일)
-    const from = weekOf(addDays(e.day, 1)).from
-    // 앞당긴 기간 **안에서 끝난** 일만 셉니다 — 완료일이 그보다 앞선 일은 처리분이 아닙니다
-    if (diffWork(before, now, from).done.size === 0) continue
-    return {
-      before,
-      day: e.day,
-      widened: {
-        from,
-        range: rangeLabel({ ...week, from }),
-        reason: holidaysIn(now.holidays ?? [], week) || null,
-      },
-    }
-  }
-  return plain
 }

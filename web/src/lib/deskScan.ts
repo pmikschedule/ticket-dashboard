@@ -126,8 +126,9 @@ export function pollAttempts(limitMs = SCAN_WAIT_MS, everyMs = SCAN_POLL_MS): nu
  * 구간을 안 골랐으면(기본값) 오늘 구간입니다. 스냅샷이 밀려 화면이 지난 구간을
  * 보여 주고 있어도, 받고 나면 오늘 구간이 됩니다.
  */
-export function wantsFreshScan(weekPick: string | null, today: string): boolean {
-  return weekPick === null || weekPick === weekOf(today).id
+export function wantsFreshScan(weekPick: string | null, today: string, latestDay?: string | null): boolean {
+  if (weekPick === null || weekPick === weekOf(today).id) return true
+  return Boolean(latestDay && latestDay.slice(0, 10) < today.slice(0, 10))
 }
 
 /** 수집 요청 표가 아직 DB 에 없다는 오류인가 (schema.sql 25장 미적용) */

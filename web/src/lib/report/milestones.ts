@@ -72,7 +72,7 @@ function currentDate(state: DeskState, projectKey: string): string | null {
  */
 export function projectRails(state: DeskState): ProjectRail[] {
   const rails = state.projects
-    .filter((p) => (p.milestones ?? []).length > 0)
+    .filter((p) => !p.archived && (p.milestones ?? []).length > 0)
     .map((p) => {
       const ms = p.milestones!
       const firstOpen = ms.findIndex((m) => !m.done)

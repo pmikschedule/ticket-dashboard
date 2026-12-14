@@ -150,6 +150,10 @@ describe('wantsFreshScan — 오늘 구간을 만들 때만 받습니다', () =>
     // 2026-11-23 은 월요일 — 그날로 끝나는 구간
     expect(wantsFreshScan('2026-11-23', '2026-11-23')).toBe(true)
   })
+  it('지난 구간을 고르고 최신 스냅샷이 오늘 이전이면 새로 받습니다', () => {
+    expect(wantsFreshScan('2026-12-07', '2026-12-14', '2026-11-30')).toBe(true)
+    expect(wantsFreshScan('2026-12-07', '2026-12-14', '2026-12-14')).toBe(false)
+  })
   it('지난 구간이면 안 받습니다 — 오늘 스냅샷은 그 구간 밖입니다', () => {
     expect(wantsFreshScan('2026-11-16', '2026-11-23')).toBe(false)
   })
@@ -196,5 +200,11 @@ describe('resolveWeek — 화면과 생성 버튼이 같은 구간을 고릅니�
     const r = resolveWeek('2026-11-23', days, '2026-11-16', '2026-11-23')
     expect(r.week.id).toBe('2026-11-16')
     expect(r.plan.current).toBe('2026-11-16')
+  })
+
+  it('최신 스냅샷이 금주 시작일 이전이어도 기본 주차는 오늘 기준 target 으로 선택됩니다', () => {
+    const r = resolveWeek('2026-11-30', ['2026-11-23', '2026-11-30'], null, '2026-12-14')
+    expect(r.week.id).toBe('2026-12-14')
+    expect(r.weeks.target.id).toBe('2026-12-14')
   })
 })
