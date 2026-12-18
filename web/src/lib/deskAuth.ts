@@ -18,6 +18,9 @@
 /** 쿠키를 넣는 비밀값 이름. 에이전트 `DESK_COOKIE_SECRET` 과 같습니다 */
 export const DESK_COOKIE_SECRET = 'desk_cf_authorization'
 
+/** desk 주소. 설정 화면의 'desk 열기' 가 씁니다 (에이전트 .env 의 DESK_URL 기본값과 같습니다) */
+export const DESK_URL = 'https://desk.saebom.me'
+
 /** 에이전트가 적는 상태 (app_settings). 화면은 읽기만 합니다 */
 export const DESK_SETTING = {
   authSource: 'desk_auth_source',

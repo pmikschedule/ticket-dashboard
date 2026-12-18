@@ -21,6 +21,7 @@ import { RULE_KINDS, RULE_KIND_LABELS, type RuleKind } from '../lib/constants'
 import {
   DESK_AUTH_SOURCE_LABELS,
   DESK_COOKIE_SECRET,
+  DESK_URL,
   daysLeft,
   parseDeskCookie,
   readDeskStatus,
@@ -306,6 +307,7 @@ function DeskAuthSection({
   const [draft, setDraft] = useState('')
   const [editing, setEditing] = useState(false)
   const [saved, setSaved] = useState<string | null>(null)
+  const [clip, setClip] = useState<{ ok: boolean; text: string } | null>(null)
 
   const cookie = secrets.find((entry) => entry.key === DESK_COOKIE_SECRET)
   const status = readDeskStatus(settings)
@@ -334,6 +336,47 @@ function DeskAuthSection({
     )
   }
 
+  /**
+   * 복사해 둔 쿠키를 클립보드에서 바로 읽어 등록합니다 — 입력칸에 붙여 넣고 저장을 누르는
+   * 단계를 없앱니다. 브라우저가 클립보드 읽기를 막으면 입력칸을 엽니다.
+   * 저장 전 검사는 입력칸과 같습니다 (`parseDeskCookie` · 만료 여부).
+   */
+  async function registerFromClipboard() {
+    setClip(null)
+    let text = ''
+    try {
+      text = await navigator.clipboard.readText()
+    } catch {
+      setEditing(true)
+      setClip({ ok: false, text: '브라우저가 클립보드 읽기를 막았습니다 — 아래 칸에 직접 붙여 넣어 주세요.' })
+      return
+    }
+    const result = parseDeskCookie(text)
+    if (!result.ok) {
+      setClip({ ok: false, text: `클립보드의 값이 desk 쿠키가 아닙니다 — ${result.message}` })
+      return
+    }
+    if (result.expiresAt.getTime() <= Date.now()) {
+      setClip({ ok: false, text: `클립보드의 쿠키는 이미 ${shortStamp(result.expiresAt)} 에 만료됐습니다 — desk 를 새로고침해 로그인한 뒤 다시 복사하세요.` })
+      return
+    }
+    const expiresAt = result.expiresAt
+    setSecret.mutate(
+      { key: DESK_COOKIE_SECRET, value: result.token },
+      {
+        onError,
+        onSuccess: () => {
+          // 비밀값이 클립보드에 남지 않게 비웁니다 (못 비워도 등록은 끝났습니다)
+          void navigator.clipboard.writeText('').catch(() => undefined)
+          setClip({
+            ok: true,
+            text: `등록했습니다 — 새 쿠키는 ${shortStamp(expiresAt)} 에 만료됩니다. 에이전트가 1분 안에 반영합니다.`,
+          })
+        },
+      },
+    )
+  }
+
   const expires = status.expiresAt ? new Date(status.expiresAt) : null
   const left = expires ? daysLeft(expires, now) : null
 
@@ -353,7 +396,7 @@ function DeskAuthSection({
       <p className="mt-1 text-xs text-slate-500">
         사내 PC 의 에이전트가 이 쿠키로 desk 를 읽어 스냅샷을 올립니다 — 정기 수집(월 18:00 · 화
         09:00)과 주간보고서 생성 직전 수집. desk 는 Cloudflare Access 로그인(메일 인증) 뒤에 있어,
-        사람이 로그인해 받은 쿠키를 한 달에 한 번쯤 새로 넣어야 합니다.
+        사람이 로그인해 받은 쿠키를 한 달에 한 번쯤 새로 넣어야 합니다 — 아래 ①·② 두 번이면 됩니다.
       </p>
 
       {/* ── 에이전트가 알려 준 상태 — 팀원도 봅니다 ── */}
@@ -393,7 +436,37 @@ function DeskAuthSection({
         </p>
       ) : (
         <div className="mt-4 border-t border-slate-100 pt-4">
-          <h3 className="text-xs font-semibold text-slate-800">CF_Authorization 쿠키</h3>
+          <h3 className="text-xs font-semibold text-slate-800">쿠키 갱신 — 한 달에 한 번</h3>
+          <ol className="mt-1.5 list-decimal space-y-1 pl-4 text-[11px] leading-relaxed text-slate-600">
+            <li>
+              <b>desk 열기</b> — 새 탭에서 desk 가 열립니다. 로그인 화면이 나오면 메일 인증으로 로그인합니다.
+            </li>
+            <li>
+              그 탭에서 <b>F12 → Application(애플리케이션) → Cookies → desk 주소 →{' '}
+              <code>CF_Authorization</code></b> 의 값(Value)을 더블클릭해 <b>Ctrl+C</b>.
+            </li>
+            <li>
+              이 화면으로 돌아와 <b>복사한 쿠키 등록</b> — 클립보드에서 바로 읽어 검사하고 등록합니다.
+            </li>
+          </ol>
+          <div className="mt-2 flex gap-1.5">
+            <a className="btn-secondary text-xs" href={DESK_URL} target="_blank" rel="noopener noreferrer">
+              ① desk 열기
+            </a>
+            <button
+              type="button"
+              className="btn-primary text-xs"
+              disabled={setSecret.isPending}
+              onClick={() => void registerFromClipboard()}
+            >
+              {setSecret.isPending ? '등록 중…' : '② 복사한 쿠키 등록'}
+            </button>
+          </div>
+          {clip && (
+            <p className={`mt-2 text-[11px] ${clip.ok ? 'text-emerald-700' : 'text-rose-700'}`}>{clip.text}</p>
+          )}
+
+          <h3 className="mt-5 text-xs font-semibold text-slate-800">CF_Authorization 쿠키</h3>
 
           {secretError && (
             <p className="mt-2 rounded-md bg-rose-50 p-2 text-xs text-rose-700">
